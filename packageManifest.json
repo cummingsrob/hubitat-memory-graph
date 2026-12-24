@@ -1,7 +1,7 @@
 {
   "packageName": "Hub Memory Graph",
   "author": "Rob Cummings",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minimumHEVersion": "2.3.0",
   "dateReleased": "2026-12-24",
   "category": "Convenience",
@@ -11,7 +11,7 @@
   ],
   "documentationLink": "https://github.com/cummingsrob/hubitat-memory-graph#readme",
   "gitHubUrl": "https://github.com/cummingsrob/hubitat-memory-graph",
-  "releaseNotes": "1.0.0: Initial release. Hub memory and CPU graph from freeOSMemoryHistory, reboot markers, dual-axis mem+cpu charts, and a Chart Builder on the app page.",
+  "releaseNotes": "1.1.0: Y-scale fixes. Left and right axes share 5 aligned intervals, memory axis starts at 0 by default, rotated left-axis label (MB), and new yzero, ymin, ymax and cpumax query parameters with matching Chart Builder inputs; values outside the axis range are clipped to the plot area.",
   "apps": [
     {
       "id": "3f2b8c1e-6d47-4a9b-b5e2-7c0d9a1f4e83",

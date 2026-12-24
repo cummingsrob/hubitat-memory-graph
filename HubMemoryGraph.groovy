@@ -46,6 +46,10 @@ def mainPage() {
             input "pvWidth", "number", title: "Width (px)", defaultValue: 800, submitOnChange: true
             input "pvHeight", "number", title: "Height (px)", defaultValue: 360, submitOnChange: true
             input "pvTitle", "text", title: "Custom title (optional)", required: false, submitOnChange: true
+            input "pvYZero", "bool", title: "Start memory Y-axis at 0", defaultValue: true, submitOnChange: true
+            input "pvYMin", "decimal", title: "Left Y-axis min (optional)", required: false, submitOnChange: true
+            input "pvYMax", "decimal", title: "Left Y-axis max (optional)", required: false, submitOnChange: true
+            input "pvCpuMax", "decimal", title: "CPU axis max (optional, e.g. 1 or 2)", required: false, submitOnChange: true
             if (state.accessToken) {
                 paragraph "<img src='/apps/api/${app.id}/chart.svg?access_token=${state.accessToken}&amp;${qs.replace('&', '&amp;')}&amp;_=${now()}' style='width:100%;max-width:${clamp(safeInt(settings.pvWidth, 800), 240, 2400)}px;height:auto' alt='Hub memory chart'/>"
                 paragraph "<b>Local:</b><br><textarea readonly rows='2' style='width:100%' onclick='this.select()'>${chartUrl(true)}&amp;${qs.replace('&', '&amp;')}</textarea>"
@@ -59,6 +63,9 @@ def mainPage() {
                 "<code>theme</code> = dark (default) | light<br>" +
                 "<code>w</code>, <code>h</code> = pixels, default 800 x 360 (240..2400)<br>" +
                 "<code>title</code> = custom title<br>" +
+                "<code>yzero</code> = 1 (default, memory axis starts at 0) | 0 (zoom to data range)<br>" +
+                "<code>ymin</code>, <code>ymax</code> = explicit left axis min/max (optional)<br>" +
+                "<code>cpumax</code> = CPU axis ceiling, e.g. 1 or 2, so a boot spike does not flatten normal readings (optional)<br>" +
                 "Example: <code>?metric=mem,cpu&amp;range=7d&amp;warn=200&amp;theme=dark</code>"
         }
         section("Status") {
@@ -250,7 +257,7 @@ private String buildSvg(List all, Map q) {
     String title = q.title ? esc(q.title.take(80)) : esc(metrics.collect { names[it] }.join(" & ") + " - " + rangeLabel(range))
     String head = "<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}' viewBox='0 0 ${w} ${h}' font-family='system-ui, -apple-system, Segoe UI, Roboto, sans-serif'>" +
                   "<rect width='${w}' height='${h}' fill='${bg}'/>"
-    double L = 58, R = dual ? 62 : 16, T = 44, B = 40
+    double L = 72, R = dual ? 74 : 16, T = 44, B = 40   // extra room for the rotated axis labels
     double pw = w - L - R, ph = h - T - B
     List data = rows.findAll { r -> metrics.any { r[it] != null } }
     if (!data) return head + "<text x='${w / 2}' y='26' fill='${fg}' font-size='16' text-anchor='middle'>${title}</text>" +
@@ -261,29 +268,60 @@ private String buildSvg(List all, Map q) {
     Double warn = toD(q.warn)
     if (warn != null) vals << warn
     double vmin = vals.min() as double, vmax = vals.max() as double
-    double pad = Math.max((vmax - vmin) * 0.08, isCpu ? 0.1 : 5)
-    double lo = Math.max(0, vmin - pad), hi = vmax + pad
-    double step = niceStep((hi - lo) / 5.0)
-    lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step
-    if (hi <= lo) hi = lo + step
-    // right axis (cpu) scale when combined with memory
+    int divs = 5   // both Y axes use 5 intervals (6 tick lines) so the ticks line up
+    Double pYMin = toD(q.ymin), pYMax = toD(q.ymax)
+    if (pYMin != null && pYMax != null && pYMax <= pYMin) { pYMin = null; pYMax = null }   // ignore an inverted range
+    Double cpuCap = toD(q.cpumax)
+    if (cpuCap != null && cpuCap <= 0) cpuCap = null
+    boolean yzero = (q.yzero ?: "1").trim() != "0"
+    Double leftCap = pYMax != null ? pYMax : (isCpu ? cpuCap : null)   // cpu-only: cpumax (or ymax) caps the left axis
+    double lo, hi, step
+    if (pYMin != null && leftCap != null) {
+        lo = pYMin; hi = leftCap; step = (hi - lo) / divs
+    } else if (leftCap != null) {
+        hi = leftCap
+        lo = (pYMin != null) ? pYMin : ((isCpu || yzero) ? 0 : Math.min(vmin - Math.max((vmax - vmin) * 0.08, isCpu ? 0.1 : 5), hi - 1e-9))
+        if (lo >= hi) lo = hi - 1
+        step = (hi - lo) / divs
+    } else if (pYMin != null) {
+        lo = pYMin
+        double top = Math.max(vmax * 1.05, lo + (isCpu ? 0.1 : 1))
+        step = niceStepUp((top - lo) / divs)
+        hi = lo + step * divs
+    } else if (isCpu || yzero) {
+        lo = 0
+        step = niceStepUp(Math.max(vmax * 1.05, isCpu ? 0.5 : 1) / divs)
+        hi = step * divs
+    } else {
+        double pad = Math.max((vmax - vmin) * 0.08, 5)
+        double a = Math.max(0, vmin - pad), b = vmax + pad
+        step = niceStepUp((b - a) / divs)
+        lo = Math.floor(a / step + 1e-9) * step
+        int guard = 0
+        while (lo + step * divs < b - 1e-9 && guard++ < 40) { step = nextNice(step); lo = Math.floor(a / step + 1e-9) * step }
+        hi = lo + step * divs
+    }
+    // right axis (cpu) scale when combined with memory: always starts at 0, same number of intervals as the left axis
     double rlo = 0, rhi = 1, rstep = 1
     if (dual) {
         List cv = data.findAll { it.cpu != null }.collect { it.cpu as double }
         double cmax = cv ? (cv.max() as double) : 1
-        rstep = niceStep(Math.max(cmax * 1.08, 0.5) / 5.0)
-        rhi = Math.max(rstep, Math.ceil(cmax * 1.08 / rstep) * rstep)
+        if (cpuCap != null) { rhi = cpuCap; rstep = rhi / divs }
+        else { rstep = niceStepUp(Math.max(cmax * 1.05, 0.5) / divs); rhi = rstep * divs }
     }
     def X = { long t -> L + (t - t0) * pw / (t1 - t0) }
     def Y = { double v -> T + ph - (v - lo) * ph / (hi - lo) }
     def YR = { double v -> T + ph - (v - rlo) * ph / (rhi - rlo) }
     StringBuilder s = new StringBuilder(head)
     s << "<text x='${f(L)}' y='26' fill='${fg}' font-size='16' font-weight='600'>${title}</text>"
-    for (double v = lo; v <= hi + step / 1000; v += step) {
-        double y = Y(v)
+    for (int i = 0; i <= divs; i++) {
+        double v = lo + step * i
+        double y = T + ph - ph * i / divs
         s << "<line x1='${f(L)}' y1='${f(y)}' x2='${f(L + pw)}' y2='${f(y)}' stroke='${grid}' stroke-width='1'/>"
         s << "<text x='${f(L - 6)}' y='${f(y + 4)}' fill='${sub}' font-size='11' text-anchor='end'>${axisNum(v, step)}</text>"
     }
+    String leftLabel = isCpu ? "5m CPU load" : "MB"
+    s << "<text transform='rotate(-90 14 ${f(T + ph / 2)})' x='14' y='${f(T + ph / 2)}' fill='${sub}' font-size='11' text-anchor='middle'>${leftLabel}</text>"
     int nx = clamp((pw / 110) as int, 2, 8)
     long dur = t1 - t0
     String pat = dur <= 2 * DAY_MS ? "HH:mm" : (dur <= 8 * DAY_MS ? "M/d HH:mm" : "M/d")
@@ -300,13 +338,16 @@ private String buildSvg(List all, Map q) {
         String cc = colors.cpu
         double rx = L + pw
         s << "<line x1='${f(rx)}' y1='${f(T)}' x2='${f(rx)}' y2='${f(T + ph)}' stroke='${cc}' stroke-opacity='0.6'/>"
-        for (double v = rlo; v <= rhi + rstep / 1000; v += rstep) {
-            double y = YR(v)
+        for (int i = 0; i <= divs; i++) {
+            double v = rlo + rstep * i
+            double y = T + ph - ph * i / divs   // same Y as left tick i
             s << "<line x1='${f(rx)}' y1='${f(y)}' x2='${f(rx + 4)}' y2='${f(y)}' stroke='${cc}'/>"
             s << "<text x='${f(rx + 7)}' y='${f(y + 4)}' fill='${cc}' font-size='11' text-anchor='start'>${axisNum(v, rstep)}</text>"
         }
-        s << "<text transform='rotate(-90 ${f(w - 8)} ${f(T + ph / 2)})' x='${f(w - 8)}' y='${f(T + ph / 2)}' fill='${cc}' font-size='11' text-anchor='middle'>5m CPU load</text>"
+        s << "<text transform='rotate(-90 ${f(w - 10)} ${f(T + ph / 2)})' x='${f(w - 10)}' y='${f(T + ph / 2)}' fill='${cc}' font-size='11' text-anchor='middle'>5m CPU load (4 cores)</text>"
     }
+    s << "<defs><clipPath id='hmgPlot'><rect x='${f(L)}' y='${f(T - 2)}' width='${f(pw)}' height='${f(ph + 3)}'/></clipPath></defs>"
+    s << "<g clip-path='url(#hmgPlot)'>"
     reboots.each { r ->
         double x = X(r.t as long)
         s << "<line x1='${f(x)}' y1='${f(T)}' x2='${f(x)}' y2='${f(T + ph)}' stroke='${rbC}' stroke-width='1' stroke-dasharray='3,3'/>"
@@ -326,6 +367,7 @@ private String buildSvg(List all, Map q) {
         }
         s << "<polyline points='${pl}' fill='none' stroke='${colors[m]}' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'/>"
     }
+    s << "</g>"
     String m0 = metrics[0]
     List v0 = data.findAll { it[m0] != null }
     List allV = v0.collect { val(it, m0) as double }
@@ -390,6 +432,20 @@ private double niceStep(double raw) {
     double n = raw / mag
     return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag
 }
+// Nice step (1, 2, 2.5, 5 x 10^n) rounded UP, so divs steps always cover the target.
+private double niceStepUp(double raw) {
+    if (!(raw > 0)) return 1
+    double mag = Math.pow(10, Math.floor(Math.log10(raw)))
+    double n = raw / mag
+    double m = n <= 1 + 1e-9 ? 1 : n <= 2 + 1e-9 ? 2 : n <= 2.5 + 1e-9 ? 2.5 : n <= 5 + 1e-9 ? 5 : 10
+    return m * mag
+}
+private double nextNice(double step) {
+    double mag = Math.pow(10, Math.floor(Math.log10(step)))
+    double n = step / mag
+    double m = n < 1 - 1e-9 ? 1 : n < 2 - 1e-9 ? 2 : n < 2.5 - 1e-9 ? 2.5 : n < 5 - 1e-9 ? 5 : n < 10 - 1e-9 ? 10 : 20
+    return m * mag
+}
 // Query string from the Chart Builder inputs; always explicit so pasted tile URLs stay frozen.
 private boolean flag(Object v, boolean d) { v == null ? d : v.toString().equalsIgnoreCase("true") }
 private String builderQuery() {
@@ -403,6 +459,10 @@ private String builderQuery() {
         "&w=${clamp(safeInt(settings.pvWidth, 800), 240, 2400)}&h=${clamp(safeInt(settings.pvHeight, 360), 240, 2400)}"
     if (toD(settings.pvWarn) != null) qs += "&warn=${fmtNum(toD(settings.pvWarn))}"
     if (settings.pvTitle?.toString()?.trim()) qs += "&title=${URLEncoder.encode(settings.pvTitle.toString().trim().take(80), 'UTF-8')}"
+    if (!flag(settings.pvYZero, true)) qs += "&yzero=0"
+    if (toD(settings.pvYMin) != null) qs += "&ymin=${fmtNum(toD(settings.pvYMin))}"
+    if (toD(settings.pvYMax) != null) qs += "&ymax=${fmtNum(toD(settings.pvYMax))}"
+    if (toD(settings.pvCpuMax) != null && toD(settings.pvCpuMax) > 0) qs += "&cpumax=${fmtNum(toD(settings.pvCpuMax))}"
     return qs
 }
 private void ensureToken() {
@@ -418,5 +478,11 @@ private int clamp(int v, int lo, int hi) { Math.max(lo, Math.min(hi, v)) }
 private String fmtNum(Object v) { v == null ? "" : BigDecimal.valueOf(v as double).setScale(2, BigDecimal.ROUND_HALF_UP).stripTrailingZeros().toPlainString() }
 private String fmt1(double v) { String.format("%.1f", v) }
 private String f(double v) { String.format("%.1f", v) }
-private String axisNum(double v, double step) { step >= 1 ? String.format("%.0f", v) : (step >= 0.1 ? String.format("%.1f", v) : String.format("%.2f", v)) }
+private String axisNum(double v, double step) {
+    if (Math.abs(v) < 1e-9) v = 0
+    double a = Math.abs(step)
+    if (Math.abs(a - Math.round(a)) < 1e-9) return String.format("%.0f", v)
+    if (Math.abs(a * 10 - Math.round(a * 10)) < 1e-9) return String.format("%.1f", v)
+    return String.format("%.2f", v)
+}
 private String esc(String s) { (s ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;") }
