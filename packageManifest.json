@@ -1,0 +1,26 @@
+{
+  "packageName": "Hub Memory Graph",
+  "author": "Rob Cummings",
+  "version": "1.0.0",
+  "minimumHEVersion": "2.3.0",
+  "dateReleased": "2026-12-24",
+  "category": "Convenience",
+  "tags": [
+    "Utility",
+    "Dashboards"
+  ],
+  "documentationLink": "https://github.com/cummingsrob/hubitat-memory-graph#readme",
+  "gitHubUrl": "https://github.com/cummingsrob/hubitat-memory-graph",
+  "releaseNotes": "1.0.0: Initial release. Hub memory and CPU graph from freeOSMemoryHistory, reboot markers, dual-axis mem+cpu charts, and a Chart Builder on the app page.",
+  "apps": [
+    {
+      "id": "3f2b8c1e-6d47-4a9b-b5e2-7c0d9a1f4e83",
+      "name": "Hub Memory Graph",
+      "namespace": "robcummings",
+      "location": "https://raw.githubusercontent.com/cummingsrob/hubitat-memory-graph/main/HubMemoryGraph.groovy",
+      "required": true,
+      "oauth": true,
+      "description": "Lightweight hub Free OS memory, Free Java and 5-min CPU load graph (inline SVG, URL-parameter driven)."
+    }
+  ]
+}
